@@ -1,4 +1,4 @@
-package com.example.chatAiDemo.config;
+package com.example.chataidemo.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

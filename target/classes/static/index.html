@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Milvus+LangChain4j 知识库问答系统</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: "Microsoft YaHei", sans-serif;
+        }
+
+        body {
+            background-color: #f5f7fa;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            padding: 30px;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            color: #333;
+        }
+
+        .upload-area {
+            border: 2px dashed #ccc;
+            border-radius: 8px;
+            padding: 40px;
+            text-align: center;
+            margin-bottom: 30px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .upload-area:hover {
+            border-color: #409eff;
+            background-color: #f8f9fa;
+        }
+
+        .upload-area.active {
+            border-color: #67c23a;
+            background-color: #f0f9eb;
+        }
+
+        .qa-area {
+            margin-top: 30px;
+        }
+
+        .question-input {
+            width: 100%;
+            padding: 15px;
+            border: 1px solid #e6e6e6;
+            border-radius: 8px;
+            font-size: 16px;
+            resize: none;
+            height: 100px;
+            margin-bottom: 15px;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: all 0.3s;
+        }
+
+        .btn-primary {
+            background-color: #409eff;
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background-color: #66b1ff;
+        }
+
+        .btn-danger {
+            background-color: #f56c6c;
+            color: white;
+        }
+
+        .btn-danger:hover {
+            background-color: #f78989;
+        }
+
+        .answer-area {
+            margin-top: 20px;
+            padding: 20px;
+            background-color: #f8f9fa;
+            border-radius: 8px;
+            min-height: 200px;
+            white-space: pre-wrap;
+            line-height: 1.6;
+        }
+
+        .loading {
+            color: #409eff;
+            text-align: center;
+            padding: 20px;
+        }
+
+        .message {
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 15px;
+        }
+
+        .success {
+            background-color: #f0f9eb;
+            color: #67c23a;
+        }
+
+        .error {
+            background-color: #fef0f0;
+            color: #f56c6c;
+        }
+
+        .btn-group {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+<body>
+<div class="container" id="app">
+    <div class="header">
+        <h1>知识库问答系统</h1>
+        <p>基于SpringBoot3 + LangChain4j + Milvus</p>
+    </div>
+
+    <!-- 消息提示 -->
+    <div v-if="message" :class="['message', messageType]">{{ message }}</div>
+
+    <!-- 文件上传区域 -->
+    <div class="upload-area" @click="selectFile" :class="{active: fileSelected}">
+        <input type="file" ref="fileInput" style="display: none;" accept=".txt,.md" @change="handleFileChange">
+        <h3>点击上传文档（TXT/MD）</h3>
+        <p v-if="!fileSelected">支持TXT和MD格式，最大10MB</p>
+        <p v-if="fileSelected">已选择：{{ fileName }}</p>
+    </div>
+
+    <div class="btn-group">
+        <button class="btn btn-primary" @click="uploadFile" :disabled="!fileSelected || uploading">
+            {{ uploading ? '上传中...' : '上传并导入知识库' }}
+        </button>
+        <button class="btn btn-danger" @click="clearKnowledgeBase" :disabled="clearing">
+            {{ clearing ? '清空ing...' : '清空知识库' }}
+        </button>
+    </div>
+
+    <!-- 问答区域 -->
+    <div class="qa-area">
+        <textarea class="question-input" v-model="question" placeholder="请输入你的问题..."></textarea>
+        <button class="btn btn-primary" @click="askQuestion" :disabled="!question || answering">
+            {{ answering ? '思考中...' : '提问' }}
+        </button>
+
+        <div class="answer-area" v-if="answer">
+            <div v-if="answering" class="loading">正在生成回答，请稍候...</div>
+            <div v-else>{{ answer }}</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const { createApp } = Vue;
+
+    createApp({
+        data() {
+            return {
+                fileSelected: false,
+                fileName: '',
+                file: null,
+                uploading: false,
+                clearing: false,
+                question: '',
+                answer: '',
+                answering: false,
+                message: '',
+                messageType: 'success'
+            };
+        },
+        methods: {
+            // 选择文件
+            selectFile() {
+                this.$refs.fileInput.click();
+            },
+
+            // 文件选择变化
+            handleFileChange(e) {
+                const file = e.target.files[0];
+                if (file) {
+                    this.file = file;
+                    this.fileName = file.name;
+                    this.fileSelected = true;
+                    this.clearMessage();
+                }
+            },
+
+            // 上传文件
+            async uploadFile() {
+                if (!this.file) return;
+
+                this.uploading = true;
+                this.clearMessage();
+
+                const formData = new FormData();
+                formData.append('file', this.file);
+
+                try {
+                    const response = await axios.post('http://localhost:8081/api/qa/upload', formData, {
+                        headers: {
+                            'Content-Type': 'multipart/form-data'
+                        }
+                    });
+
+                    this.message = response.data.msg;
+                    this.messageType = response.data.code === 200 ? 'success' : 'error';
+
+                    // 重置文件选择
+                    this.fileSelected = false;
+                    this.fileName = '';
+                    this.file = null;
+                    this.$refs.fileInput.value = '';
+
+                } catch (error) {
+                    this.message = '上传失败：' + (error.response?.data?.msg || error.message);
+                    this.messageType = 'error';
+                } finally {
+                    this.uploading = false;
+                }
+            },
+
+            // 清空知识库
+            async clearKnowledgeBase() {
+                this.clearing = true;
+                this.clearMessage();
+
+                try {
+                    const response = await axios.post('http://localhost:8081/api/qa/clear');
+                    this.message = response.data.msg;
+                    this.messageType = response.data.code === 200 ? 'success' : 'error';
+                } catch (error) {
+                    this.message = '清空失败：' + (error.response?.data?.msg || error.message);
+                    this.messageType = 'error';
+                } finally {
+                    this.clearing = false;
+                }
+            },
+
+            // 提问
+            async askQuestion() {
+                if (!this.question.trim()) {
+                    this.message = '问题不能为空';
+                    this.messageType = 'error';
+                    return;
+                }
+
+                this.answering = true;
+                this.answer = '';
+                this.clearMessage();
+
+                try {
+                    const response = await axios.post('http://localhost:8081/api/qa/ask', {
+                        question: this.question.trim()
+                    });
+
+                    if (response.data.code === 200) {
+                        this.answer = response.data.data;
+                    } else {
+                        this.message = response.data.msg;
+                        this.messageType = 'error';
+                    }
+                } catch (error) {
+                    this.message = '提问失败：' + (error.response?.data?.msg || error.message);
+                    this.messageType = 'error';
+                } finally {
+                    this.answering = false;
+                }
+            },
+
+            // 清除消息
+            clearMessage() {
+                this.message = '';
+            }
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
